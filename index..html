@@ -1,0 +1,736 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>BioAdapt AR - ผู้พิทักษ์การปรับตัว</title>
+    
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;600;700&display=swap" rel="stylesheet">
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: { sans: ['Prompt', 'sans-serif'] },
+                    colors: {
+                        glass: 'rgba(255, 255, 255, 0.1)',
+                        glassDark: 'rgba(15, 23, 42, 0.7)'
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- MediaPipe Libraries -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #0f172a; touch-action: none; }
+        
+        /* Glassmorphism */
+        .glass-panel {
+            background: rgba(15, 23, 42, 0.65);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+        }
+
+        .glass-btn {
+            background: linear-gradient(135deg, rgba(6, 182, 212, 0.6), rgba(16, 185, 129, 0.6));
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.3);
+            transition: all 0.3s ease;
+        }
+        .glass-btn:hover {
+            background: linear-gradient(135deg, rgba(6, 182, 212, 0.9), rgba(16, 185, 129, 0.9));
+            transform: translateY(-3px);
+            box-shadow: 0 6px 20px rgba(16, 185, 129, 0.5);
+        }
+
+        /* Canvas & Video */
+        #video-element {
+            position: absolute; width: 100vw; height: 100vh; object-fit: cover;
+            transform: scaleX(-1); z-index: 1; opacity: 0.25; /* Dimmed background */
+        }
+        #game-canvas { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 10; }
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 20; pointer-events: none; }
+        
+        .interactive { pointer-events: auto; }
+
+        /* Animations */
+        @keyframes pulse-border {
+            0% { border-color: rgba(6, 182, 212, 0.2); box-shadow: 0 0 0 rgba(6, 182, 212, 0); }
+            50% { border-color: rgba(6, 182, 212, 0.8); box-shadow: 0 0 15px rgba(6, 182, 212, 0.5); }
+            100% { border-color: rgba(6, 182, 212, 0.2); box-shadow: 0 0 0 rgba(6, 182, 212, 0); }
+        }
+        .loading-ring { animation: pulse-border 2s infinite; }
+        
+        .shake { animation: shake 0.5s cubic-bezier(.36,.07,.19,.97) both; }
+        @keyframes shake {
+            10%, 90% { transform: translate3d(-1px, 0, 0); }
+            20%, 80% { transform: translate3d(2px, 0, 0); }
+            30%, 50%, 70% { transform: translate3d(-4px, 0, 0); }
+            40%, 60% { transform: translate3d(4px, 0, 0); }
+        }
+
+        #modal-container { z-index: 50; transition: opacity 0.4s ease; }
+        .hidden { display: none !important; opacity: 0; pointer-events: none; }
+    </style>
+</head>
+<body class="text-white select-none">
+
+    <video id="video-element" autoplay playsinline></video>
+    <canvas id="game-canvas"></canvas>
+
+    <!-- HUD Overlay -->
+    <div id="ui-layer" class="flex flex-col justify-between p-4 sm:p-6">
+        <header class="glass-panel rounded-2xl p-4 flex justify-between items-center interactive">
+            <div class="flex flex-col">
+                <h1 id="level-title" class="text-xl sm:text-2xl font-bold text-cyan-300 drop-shadow-md">Loading...</h1>
+                <p id="level-desc" class="text-xs sm:text-sm text-gray-300">ว 1.1 ป.5/1 - การปรับตัวของสิ่งมีชีวิต</p>
+            </div>
+            <div class="flex gap-4 sm:gap-8 items-center">
+                <div class="text-center">
+                    <p class="text-xs text-gray-400">คะแนน</p>
+                    <p id="score-display" class="text-2xl sm:text-3xl font-bold text-emerald-400">0</p>
+                </div>
+                <div class="text-center">
+                    <p class="text-xs text-gray-400">คอมโบ</p>
+                    <p id="combo-display" class="text-xl font-bold text-yellow-400">x1</p>
+                </div>
+                <div class="text-center">
+                    <p class="text-xs text-gray-400">เวลา</p>
+                    <p id="time-display" class="text-xl font-bold text-red-400">00:00</p>
+                </div>
+                <button id="btn-sound" class="p-2 rounded-full bg-white/10 hover:bg-white/20 transition interactive" onclick="toggleSound()">🔊</button>
+            </div>
+        </header>
+
+        <div class="flex justify-between items-end">
+            <div class="glass-panel px-3 py-1 rounded-lg text-xs text-gray-400 interactive">
+                <span id="fps-display">FPS: 0</span> | 
+                <span id="tracking-status" class="text-yellow-400">กำลังรอกล้อง...</span>
+            </div>
+            <div class="text-right text-sm text-gray-200 bg-slate-900/70 p-3 rounded-lg border border-slate-700 max-w-sm">
+                👆 <strong>โหมด AR:</strong> ใช้นิ้วชี้ "ชี้ค้างไว้" ที่การ์ดเพื่อหยิบ และชี้ค้างเหนือกล่องเป้าหมายเพื่อวาง<br>
+                🖱️ <strong>โหมดสำรอง:</strong> ใช้เมาส์หรือนิ้วสัมผัสลากวางตามปกติ
+            </div>
+        </div>
+    </div>
+
+    <!-- Modals -->
+    <div id="modal-container" class="fixed inset-0 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4 interactive">
+        
+        <!-- 1. Start Screen -->
+        <div id="start-screen" class="glass-panel p-8 sm:p-12 rounded-3xl max-w-2xl w-full text-center shadow-2xl loading-ring relative overflow-hidden">
+            <div class="absolute -top-20 -right-20 w-40 h-40 bg-cyan-500 rounded-full blur-3xl opacity-20"></div>
+            <div class="absolute -bottom-20 -left-20 w-40 h-40 bg-emerald-500 rounded-full blur-3xl opacity-20"></div>
+            
+            <h1 class="text-4xl sm:text-5xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-emerald-400 mb-4 z-10 relative">BioAdapt AR</h1>
+            <h2 class="text-xl text-cyan-200 mb-6 font-semibold">เกมผู้พิทักษ์การปรับตัวของสิ่งมีชีวิต</h2>
+            
+            <div class="bg-slate-800/60 rounded-xl p-5 mb-8 text-left text-sm sm:text-base text-gray-200 border border-slate-600">
+                <p class="mb-2 text-yellow-300 font-semibold text-lg">📌 ภารกิจของคุณ:</p>
+                <ul class="list-disc pl-5 space-y-2">
+                    <li>เรียนรู้และจำแนกสิ่งมีชีวิตที่ปรับตัวเข้ากับ 3 แหล่งที่อยู่อาศัย</li>
+                    <li><strong>การควบคุม:</strong> ยกมือขึ้นให้เห็นนิ้วชี้ ใช้นิ้วชี้ <span class="text-emerald-400 font-bold">"ชี้ค้างไว้ (Hover)"</span> บนการ์ดที่ต้องการจนหลอดพลังเต็มเพื่อหยิบ และชี้ค้างเหนือกล่องเป้าหมายเพื่อวาง</li>
+                </ul>
+            </div>
+
+            <button id="btn-start" class="glass-btn px-8 py-4 rounded-full text-xl font-bold shadow-lg w-full sm:w-auto hidden" onclick="startKnowledgeFlow(0)">
+                เริ่มการผจญภัย 🚀
+            </button>
+            <p id="loading-msg" class="text-cyan-400 animate-pulse mt-4">กำลังโหลดระบบ AI กรุณารอสักครู่...</p>
+        </div>
+
+        <!-- 2. Knowledge Screen (Edu-Panel) -->
+        <div id="knowledge-screen" class="glass-panel p-8 sm:p-10 rounded-3xl max-w-2xl w-full shadow-2xl hidden relative overflow-hidden">
+            <div class="absolute top-0 left-0 w-full h-2 bg-gradient-to-r from-cyan-400 to-emerald-400"></div>
+            <h2 id="k-title" class="text-3xl font-bold text-cyan-300 mb-4 mt-2">ด่านที่ 1: ทะเลทราย</h2>
+            <div class="bg-slate-800/80 rounded-xl p-6 border border-slate-600 mb-8">
+                <h3 class="text-yellow-300 font-semibold mb-3 text-lg flex items-center gap-2">
+                    <span>💡</span> เกร็ดความรู้ก่อนลุย
+                </h3>
+                <p id="k-desc" class="text-gray-200 text-lg leading-relaxed">
+                    สิ่งมีชีวิตในทะเลทรายต้องปรับตัวเพื่อลดการสูญเสียน้ำ เช่น กระบองเพชรเปลี่ยนใบเป็นหนาม
+                </p>
+            </div>
+            <div class="text-center">
+                <button class="glass-btn px-8 py-3 rounded-full text-lg font-bold shadow-lg" onclick="beginLevelPlay()">
+                    เข้าใจแล้ว เริ่มลุยเลย! ✨
+                </button>
+            </div>
+        </div>
+
+        <!-- 3. End Screen -->
+        <div id="end-screen" class="glass-panel p-8 sm:p-12 rounded-3xl max-w-xl w-full text-center shadow-2xl hidden">
+            <h1 class="text-4xl font-extrabold text-yellow-400 mb-2">🎉 ยอดเยี่ยมมาก! 🎉</h1>
+            <p class="text-lg text-gray-300 mb-6">คุณเข้าใจการปรับตัวของสิ่งมีชีวิตอย่างถ่องแท้</p>
+            
+            <div class="flex justify-center gap-4 mb-6" id="star-container"></div>
+
+            <div class="grid grid-cols-2 gap-4 mb-8">
+                <div class="bg-slate-800/60 p-4 rounded-xl border border-slate-700">
+                    <p class="text-gray-400 text-sm">คะแนนรวม</p>
+                    <p id="final-score" class="text-3xl font-bold text-cyan-400">0</p>
+                </div>
+                <div class="bg-slate-800/60 p-4 rounded-xl border border-slate-700">
+                    <p class="text-gray-400 text-sm">เวลาที่ใช้</p>
+                    <p id="final-time" class="text-3xl font-bold text-emerald-400">00:00</p>
+                </div>
+            </div>
+
+            <button class="glass-btn px-8 py-3 rounded-full text-lg font-bold shadow-lg" onclick="location.reload()">
+                เล่นอีกครั้ง 🔄
+            </button>
+        </div>
+    </div>
+
+    <script>
+        /* -------------------------------------------------------------------------- */
+        /* SECTION 1: Game Data (3 Levels + Knowledge)                                */
+        /* -------------------------------------------------------------------------- */
+        const LEVELS = [
+            {
+                title: "ด่านที่ 1: ทะเลทรายอันร้อนระอุ",
+                desc: "ลากสิ่งมีชีวิตที่ปรับตัวในที่แห้งแล้งลงกล่องสีส้ม",
+                knowledgeTitle: "🏜️ ความรู้: การปรับตัวในทะเลทราย",
+                knowledgeText: "ทะเลทรายเป็นแหล่งที่อยู่ที่มีอากาศร้อนและแห้งแล้งมาก สิ่งมีชีวิตจึงต้องมีโครงสร้างเพื่อ ลดการสูญเสียน้ำ และ กักเก็บน้ำ\n\n• กระบองเพชร: เปลี่ยนใบเป็นหนามเพื่อลดการคายน้ำ และมีลำต้นอวบเพื่อเก็บน้ำ\n• อูฐ: มีโหนกสำหรับกักเก็บไขมัน (นำไปสลายเป็นน้ำและพลังงานได้) และมีขนตาหนากันฝุ่นทราย",
+                zones: [
+                    { id: 'desert', label: 'สิ่งมีชีวิตในทะเลทราย', color: 'rgba(245, 158, 11, 0.5)' },
+                    { id: 'other', label: 'สภาพแวดล้อมอื่นๆ', color: 'rgba(100, 116, 139, 0.5)' }
+                ],
+                items: [
+                    { id: 'cactus', label: 'กระบองเพชร\n(ลดใบเป็นหนาม)', target: 'desert' },
+                    { id: 'camel', label: 'อูฐ\n(มีโหนกเก็บไขมัน)', target: 'desert' },
+                    { id: 'snake', label: 'งูหางกระดิ่ง\n(สีกลืนกับทราย)', target: 'desert' },
+                    { id: 'lotus', label: 'ดอกบัว\n(รากอยู่ในน้ำ)', target: 'other' }
+                ]
+            },
+            {
+                title: "ด่านที่ 2: ดินแดนน้ำแข็งขั้วโลก",
+                desc: "ลากสิ่งมีชีวิตที่ทนความหนาวเย็นลงกล่องสีฟ้า",
+                knowledgeTitle: "❄️ ความรู้: การปรับตัวในเขตขั้วโลก",
+                knowledgeText: "ขั้วโลกมีอากาศหนาวเย็นจัดตลอดปี สัตว์ที่อาศัยอยู่ต้องมีโครงสร้างพิเศษเพื่อ รักษาความอบอุ่น ให้กับร่างกาย\n\n• หมีขั้วโลก: มีขนหนาฟูสีขาวช่วยพรางตัว และมีชั้นไขมันใต้ผิวหนังหนามาก\n• นกเพนกวิน: มีชั้นไขมันหนา และมีขนซ้อนกันแน่นป้องกันน้ำและอากาศเย็น",
+                zones: [
+                    { id: 'polar', label: 'สัตว์ขั้วโลก', color: 'rgba(56, 189, 248, 0.5)' },
+                    { id: 'other', label: 'สภาพแวดล้อมอื่นๆ', color: 'rgba(100, 116, 139, 0.5)' }
+                ],
+                items: [
+                    { id: 'polarbear', label: 'หมีขั้วโลก\n(ไขมันและขนหนา)', target: 'polar' },
+                    { id: 'penguin', label: 'นกเพนกวิน\n(ปีกคล้ายครีบ)', target: 'polar' },
+                    { id: 'seal', label: 'แมวน้ำ\n(ชั้นไขมันหนา)', target: 'polar' },
+                    { id: 'camel2', label: 'อูฐ\n(มีโหนก)', target: 'other' }
+                ]
+            },
+            {
+                title: "ด่านที่ 3: แหล่งน้ำและป่าชายเลน",
+                desc: "จำแนกสิ่งมีชีวิตที่อยู่ในน้ำและป่าชายเลน",
+                knowledgeTitle: "🌊 ความรู้: ป่าชายเลนและแหล่งน้ำ",
+                knowledgeText: "พืชและสัตว์ในน้ำหรือดินเลน ต้องปรับตัวเพื่อให้ ลอยน้ำได้ หรือ หายใจได้ ในสภาพที่น้ำท่วมขัง\n\n• ผักตบชวา: ก้านใบพองออก ภายในมีช่องอากาศจำนวนมาก ช่วยให้ลอยน้ำได้ดี\n• ต้นแสม/ลำพู: มีรากโผล่พ้นดินเลนขึ้นมาเพื่อช่วยในการหายใจ\n• ปลา: มีเหงือกสำหรับหายใจในน้ำ และมีครีบช่วยว่ายน้ำ",
+                zones: [
+                    { id: 'aquatic', label: 'พืช/สัตว์น้ำ', color: 'rgba(14, 165, 233, 0.5)' },
+                    { id: 'mangrove', label: 'ป่าชายเลน', color: 'rgba(16, 185, 129, 0.5)' }
+                ],
+                items: [
+                    { id: 'fish', label: 'ปลา\n(มีครีบและเหงือก)', target: 'aquatic' },
+                    { id: 'hyacinth', label: 'ผักตบชวา\n(ก้านใบพองลม)', target: 'aquatic' },
+                    { id: 'samae', label: 'ต้นแสม\n(รากหายใจโผล่ดิน)', target: 'mangrove' },
+                    { id: 'lamphu', label: 'ต้นลำพู\n(รากหายใจ)', target: 'mangrove' }
+                ]
+            }
+        ];
+
+        /* -------------------------------------------------------------------------- */
+        /* SECTION 2: Global State & Audio Setup                                      */
+        /* -------------------------------------------------------------------------- */
+        const canvas = document.getElementById('game-canvas');
+        const ctx = canvas.getContext('2d');
+        let width = canvas.width = window.innerWidth;
+        let height = canvas.height = window.innerHeight;
+
+        const elLevelTitle = document.getElementById('level-title');
+        const elLevelDesc = document.getElementById('level-desc');
+        const elScore = document.getElementById('score-display');
+        const elCombo = document.getElementById('combo-display');
+        const elTime = document.getElementById('time-display');
+        const elFps = document.getElementById('fps-display');
+        const elModal = document.getElementById('modal-container');
+
+        let gameState = 'START'; // START, KNOWLEDGE, PLAYING, GAME_END
+        let currentLevelIdx = 0;
+        let score = 0, combo = 0, timeElapsed = 0, timerInterval = null;
+        let frames = 0, lastTime = performance.now();
+        let soundEnabled = true;
+
+        let zones = [], cards = [], particles = [], floatingTexts = [];
+
+        // Single Finger Cursor State (Dwell based)
+        const cursor = {
+            x: width / 2, y: height / 2,
+            isActive: false, source: 'none', // 'hand', 'mouse'
+            isDown: false, // only used for mouse fallback
+            landmarks: null
+        };
+        
+        let draggedCard = null;
+        
+        // Dwell Interaction Variables (For Camera Hover-to-Grab)
+        let hoverTarget = null; // What entity are we currently hovering
+        let dwellFrames = 0;
+        const DWELL_FRAMES_TO_GRAB = 20; // ลดเวลาลงเหลือประมาณ 0.3 วินาที (จากเดิม 45)
+        const DWELL_FRAMES_TO_DROP = 12; // ลดเวลาลงเหลือประมาณ 0.2 วินาที (จากเดิม 25)
+
+        // Audio System (Web Audio API)
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        let audioCtx;
+        let isBgmPlaying = false, nextNoteTime = 0, noteIndex = 0;
+        const melody = [[392,0.5],[523,0.5],[659,0.5],[783,1],[659,0.5],[523,0.5],[392,1],[349,0.5],[440,0.5],[523,0.5],[698,1],[523,0.5],[440,0.5],[349,1]];
+        const secondsPerBeat = 60.0 / 120; // 120 BPM
+
+        function initAudio() { if (!audioCtx) audioCtx = new AudioContext(); if (audioCtx.state === 'suspended') audioCtx.resume(); }
+        
+        function scheduleBGM() {
+            if (!isBgmPlaying || !soundEnabled) return;
+            while (nextNoteTime < audioCtx.currentTime + 0.1) {
+                playNote(melody[noteIndex][0], melody[noteIndex][1] * secondsPerBeat, nextNoteTime, 'bgm');
+                nextNoteTime += melody[noteIndex][1] * secondsPerBeat;
+                noteIndex = (noteIndex + 1) % melody.length;
+            }
+            requestAnimationFrame(scheduleBGM);
+        }
+        
+        function playNote(freq, dur, time, type='bgm') {
+            if(!audioCtx) return;
+            const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+            osc.type = type === 'bgm' ? 'triangle' : 'sine';
+            osc.frequency.value = freq;
+            osc.connect(gain); gain.connect(audioCtx.destination);
+            
+            if (type === 'bgm') {
+                gain.gain.setValueAtTime(0, time);
+                gain.gain.linearRampToValueAtTime(0.04, time + 0.05);
+                gain.gain.exponentialRampToValueAtTime(0.01, time + dur - 0.05);
+                gain.gain.linearRampToValueAtTime(0, time + dur);
+            }
+            osc.start(time); osc.stop(time + dur);
+        }
+        
+        function startBGM() { initAudio(); if(isBgmPlaying) return; isBgmPlaying = true; nextNoteTime = audioCtx.currentTime + 0.1; scheduleBGM(); }
+        function stopBGM() { isBgmPlaying = false; }
+        
+        function playSound(type) {
+            if (!soundEnabled) return; initAudio();
+            const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+            osc.connect(gain); gain.connect(audioCtx.destination);
+            
+            const now = audioCtx.currentTime;
+            if (type === 'grab' || type === 'touch') {
+                osc.type = 'square'; osc.frequency.setValueAtTime(600, now); osc.frequency.exponentialRampToValueAtTime(1000, now + 0.1);
+                gain.gain.setValueAtTime(0.1, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+                osc.start(); osc.stop(now + 0.1);
+            } else if (type === 'correct') {
+                osc.type = 'triangle'; osc.frequency.setValueAtTime(600, now); osc.frequency.setValueAtTime(800, now+0.1); osc.frequency.setValueAtTime(1200, now+0.2);
+                gain.gain.setValueAtTime(0.2, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+                osc.start(); osc.stop(now + 0.3);
+            } else if (type === 'wrong') {
+                osc.type = 'sawtooth'; osc.frequency.setValueAtTime(250, now); osc.frequency.exponentialRampToValueAtTime(100, now + 0.3);
+                gain.gain.setValueAtTime(0.2, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+                osc.start(); osc.stop(now + 0.3);
+            } else if (type === 'win') {
+                osc.type = 'sine'; osc.frequency.setValueAtTime(400, now); osc.frequency.setValueAtTime(600, now+0.15); osc.frequency.setValueAtTime(800, now+0.3); osc.frequency.setValueAtTime(1046, now+0.45);
+                gain.gain.setValueAtTime(0.2, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.7);
+                osc.start(); osc.stop(now + 0.7);
+            }
+        }
+        function toggleSound() { soundEnabled = !soundEnabled; document.getElementById('btn-sound').innerText = soundEnabled ? '🔊' : '🔇'; if(soundEnabled && gameState === 'PLAYING') startBGM(); else stopBGM(); }
+
+        /* -------------------------------------------------------------------------- */
+        /* SECTION 3: Classes                                                         */
+        /* -------------------------------------------------------------------------- */
+        CanvasRenderingContext2D.prototype.roundRect = function(x, y, w, h, r) {
+            if (w < 2 * r) r = w / 2; if (h < 2 * r) r = h / 2;
+            this.beginPath(); this.moveTo(x + r, y); this.arcTo(x + w, y, x + w, y + h, r); this.arcTo(x + w, y + h, x + x, y + h, r); this.arcTo(x, y + h, x, y, r); this.arcTo(x, y, x + w, y, r); this.closePath(); return this;
+        }
+
+        class DropZone {
+            constructor(id, label, color, x, y, w, h) {
+                this.id = id; this.label = label; this.color = color;
+                this.x = x; this.y = y; this.w = w; this.h = h;
+                this.isHovered = false;
+            }
+            draw(ctx) {
+                ctx.save();
+                ctx.fillStyle = this.color;
+                ctx.strokeStyle = this.isHovered ? '#fff' : 'rgba(255,255,255,0.3)';
+                ctx.lineWidth = this.isHovered ? 4 : 2;
+                if (this.isHovered) { ctx.shadowColor = this.color; ctx.shadowBlur = 20; }
+                ctx.roundRect(this.x, this.y, this.w, this.h, 20).fill(); ctx.roundRect(this.x, this.y, this.w, this.h, 20).stroke();
+                ctx.fillStyle = '#fff'; ctx.font = 'bold 24px Prompt'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+                ctx.shadowBlur = 5; ctx.shadowColor = '#000'; ctx.fillText(this.label, this.x + this.w/2, this.y + 40);
+                ctx.restore();
+            }
+            contains(px, py) { return px >= this.x && px <= this.x + this.w && py >= this.y && py <= this.y + this.h; }
+        }
+
+        class Card {
+            constructor(id, label, target, x, y) {
+                this.id = id; this.label = label; this.target = target;
+                this.originX = x; this.originY = y; this.x = x; this.y = y;
+                this.w = 160; this.h = 100;
+                this.vx = 0; this.vy = 0;
+            }
+            update() {
+                if (draggedCard !== this) {
+                    this.vx += (this.originX - this.x) * 0.15; this.vy += (this.originY - this.y) * 0.15;
+                    this.vx *= 0.7; this.vy *= 0.7; this.x += this.vx; this.y += this.vy;
+                }
+            }
+            draw(ctx) {
+                ctx.save();
+                const isHovered = (hoverTarget === this);
+                const isDragging = (draggedCard === this);
+                
+                ctx.fillStyle = isDragging ? 'rgba(30, 41, 59, 0.95)' : 'rgba(30, 41, 59, 0.85)';
+                ctx.strokeStyle = isDragging ? '#38bdf8' : (isHovered ? '#10b981' : 'rgba(255,255,255,0.25)');
+                ctx.lineWidth = isDragging || isHovered ? 3 : 1;
+                
+                if (isDragging || isHovered) {
+                    ctx.shadowColor = isDragging ? '#38bdf8' : '#10b981'; ctx.shadowBlur = 15;
+                    ctx.translate(this.x + this.w/2, this.y + this.h/2); ctx.scale(1.05, 1.05); ctx.translate(-(this.x + this.w/2), -(this.y + this.h/2));
+                }
+                ctx.roundRect(this.x, this.y, this.w, this.h, 12).fill(); ctx.roundRect(this.x, this.y, this.w, this.h, 12).stroke();
+
+                ctx.fillStyle = '#f8fafc'; ctx.font = '16px Prompt'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.shadowBlur = 0;
+                const lines = this.label.split('\n');
+                lines.forEach((line, i) => ctx.fillText(line, this.x + this.w/2, this.y + this.h/2 - ((lines.length-1)*22)/2 + (i*22)));
+                ctx.restore();
+            }
+            contains(px, py) { return px >= this.x && px <= this.x + this.w && py >= this.y && py <= this.y + this.h; }
+        }
+
+        class Particle {
+            constructor(x, y, color) {
+                this.x = x; this.y = y; this.color = color;
+                this.vx = (Math.random()-0.5)*12; this.vy = (Math.random()-0.5)*12;
+                this.life = 1.0; this.size = Math.random()*5+3;
+            }
+            update() { this.x += this.vx; this.y += this.vy; this.vy += 0.3; this.life -= 0.02; }
+            draw(ctx) { ctx.save(); ctx.globalAlpha = Math.max(0, this.life); ctx.fillStyle = this.color; ctx.beginPath(); ctx.arc(this.x, this.y, this.size, 0, Math.PI*2); ctx.fill(); ctx.restore(); }
+        }
+
+        class FloatingText {
+            constructor(x, y, text, color) { this.x = x; this.y = y; this.text = text; this.color = color; this.life = 1.0; this.vy = -2; }
+            update() { this.y += this.vy; this.life -= 0.015; }
+            draw(ctx) { ctx.save(); ctx.globalAlpha = Math.max(0, this.life); ctx.fillStyle = this.color; ctx.font = 'bold 28px Prompt'; ctx.textAlign = 'center'; ctx.shadowColor = '#000'; ctx.shadowBlur = 4; ctx.fillText(this.text, this.x, this.y); ctx.restore(); }
+        }
+
+        /* -------------------------------------------------------------------------- */
+        /* SECTION 4: Game Logic & Flow                                               */
+        /* -------------------------------------------------------------------------- */
+        
+        window.startKnowledgeFlow = function(idx) {
+            initAudio(); // Wake up audio
+            currentLevelIdx = idx;
+            if (idx >= LEVELS.length) { endGame(); return; }
+            
+            gameState = 'KNOWLEDGE';
+            document.getElementById('start-screen').classList.add('hidden');
+            elModal.classList.remove('hidden');
+            
+            const kScreen = document.getElementById('knowledge-screen');
+            kScreen.classList.remove('hidden');
+            
+            document.getElementById('k-title').innerText = LEVELS[idx].knowledgeTitle;
+            // Handle newlines in text
+            document.getElementById('k-desc').innerHTML = LEVELS[idx].knowledgeText.replace(/\n/g, '<br>');
+        }
+
+        window.beginLevelPlay = function() {
+            document.getElementById('knowledge-screen').classList.add('hidden');
+            elModal.classList.add('hidden');
+            
+            if(currentLevelIdx === 0) { score = 0; combo = 0; timeElapsed = 0; updateHUD(); startBGM(); }
+            
+            loadLevelData(currentLevelIdx);
+        }
+
+        function loadLevelData(idx) {
+            const data = LEVELS[idx];
+            elLevelTitle.innerText = data.title;
+            elLevelDesc.innerText = data.desc;
+            
+            zones = []; cards = []; draggedCard = null; hoverTarget = null; dwellFrames = 0;
+
+            const zw = Math.min(width * 0.4, 320), zh = 150, gap = 40;
+            let sx = (width - (data.zones.length * zw + (data.zones.length-1)*gap)) / 2;
+            data.zones.forEach(z => { zones.push(new DropZone(z.id, z.label, z.color, sx, height * 0.15, zw, zh)); sx += zw + gap; });
+
+            const shuffled = [...data.items].sort(() => Math.random() - 0.5);
+            const cw = 160, ch = 100;
+            shuffled.forEach((item, i) => {
+                const cols = Math.floor(width / (cw + 20));
+                const px = (width/(cols+1)) * ((i%cols)+1) - (cw/2);
+                const py = height * 0.65 + (Math.floor(i/cols) * (ch + 20));
+                cards.push(new Card(item.id, item.label, item.target, px, py));
+            });
+
+            gameState = 'PLAYING';
+            if (!timerInterval) timerInterval = setInterval(() => {
+                if(gameState === 'PLAYING') {
+                    timeElapsed++;
+                    elTime.innerText = `${String(Math.floor(timeElapsed/60)).padStart(2,'0')}:${String(timeElapsed%60).padStart(2,'0')}`;
+                }
+            }, 1000);
+        }
+
+        function handleDrop(card, zone) {
+            const cx = card.x + card.w/2, cy = card.y + card.h/2;
+            if (card.target === zone.id) {
+                playSound('correct'); combo++;
+                const pts = 100 * combo; score += pts; updateHUD();
+                for(let i=0;i<40;i++) particles.push(new Particle(cx, cy, '#10b981'));
+                floatingTexts.push(new FloatingText(cx, cy-50, `+${pts} ถูกต้อง!`, '#34d399'));
+                cards = cards.filter(c => c !== card);
+                
+                if (cards.length === 0 || cards.every(c => !zones.some(z => z.id === c.target))) {
+                    playSound('win');
+                    floatingTexts.push(new FloatingText(width/2, height/2, "ผ่านด่าน!", '#fbbf24'));
+                    gameState = 'LEVEL_END'; // Pause logic
+                    setTimeout(() => startKnowledgeFlow(currentLevelIdx + 1), 2000);
+                }
+            } else {
+                playSound('wrong'); combo = 0; updateHUD();
+                floatingTexts.push(new FloatingText(cx, cy-50, "ผิดแหล่งที่อยู่!", '#f87171'));
+                document.body.classList.add('shake'); setTimeout(() => document.body.classList.remove('shake'), 500);
+            }
+        }
+
+        function updateHUD() {
+            elScore.innerText = score; elCombo.innerText = `x${combo}`;
+            if (combo > 1) { elCombo.classList.add('animate-ping', 'text-orange-400'); setTimeout(() => elCombo.classList.remove('animate-ping'), 300); }
+        }
+
+        function endGame() {
+            gameState = 'GAME_END'; clearInterval(timerInterval); stopBGM();
+            elModal.classList.remove('hidden');
+            document.getElementById('knowledge-screen').classList.add('hidden');
+            document.getElementById('end-screen').classList.remove('hidden');
+            
+            document.getElementById('final-score').innerText = score;
+            document.getElementById('final-time').innerText = elTime.innerText;
+
+            let stars = score > 1500 ? 3 : (score > 600 ? 2 : 1);
+            const sc = document.getElementById('star-container'); sc.innerHTML = '';
+            for(let i=0; i<3; i++) {
+                const s = document.createElement('span');
+                s.className = `text-6xl ${i < stars ? 'text-yellow-400 drop-shadow-[0_0_15px_rgba(250,204,21,0.9)]' : 'text-gray-600'}`;
+                s.innerText = '★'; sc.appendChild(s);
+            }
+        }
+
+        /* -------------------------------------------------------------------------- */
+        /* SECTION 5: Input & Index Finger Tracking                                   */
+        /* -------------------------------------------------------------------------- */
+
+        function onResults(results) {
+            cursor.isActive = true; cursor.source = 'hand';
+            
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const lm = results.multiHandLandmarks[0];
+                cursor.landmarks = lm;
+                
+                // Track ONLY Index Finger Tip (Landmark 8)
+                const indexTip = lm[8];
+                cursor.x = (1 - indexTip.x) * width;
+                cursor.y = indexTip.y * height;
+                
+                document.getElementById('tracking-status').innerText = "✅ ตรวจจับนิ้วชี้แล้ว";
+                document.getElementById('tracking-status').className = "text-emerald-400 font-bold";
+            } else {
+                cursor.landmarks = null;
+                document.getElementById('tracking-status').innerText = "⚠️ ไม่พบมือ";
+                document.getElementById('tracking-status').className = "text-yellow-400";
+                dwellFrames = 0; hoverTarget = null; // Reset
+            }
+            processInput();
+        }
+
+        // Camera Init
+        const videoEl = document.getElementById('video-element');
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.7, minTrackingConfidence: 0.7 });
+        hands.onResults(onResults);
+        const camera = new Camera(videoEl, { onFrame: async () => { if(gameState === 'PLAYING') await hands.send({image: videoEl}); }, width: 640, height: 480 });
+
+        // Mouse/Touch Fallback
+        function updateFallback(e, isDownAction) {
+            if (cursor.source === 'hand') return;
+            cursor.isActive = true; cursor.source = 'mouse';
+            
+            let cx = e.touches ? e.touches[0].clientX : e.clientX;
+            let cy = e.touches ? e.touches[0].clientY : e.clientY;
+            cursor.x = cx; cursor.y = cy;
+            
+            if (isDownAction !== null) {
+                cursor.isDown = isDownAction;
+                if(isDownAction) playSound('touch');
+            }
+            processInput();
+        }
+        canvas.addEventListener('mousedown', e => updateFallback(e, true));
+        canvas.addEventListener('mousemove', e => updateFallback(e, null));
+        window.addEventListener('mouseup', e => updateFallback(e, false));
+        canvas.addEventListener('touchstart', e => { e.preventDefault(); updateFallback(e, true); }, {passive: false});
+        canvas.addEventListener('touchmove', e => { e.preventDefault(); updateFallback(e, null); }, {passive: false});
+        window.addEventListener('touchend', e => updateFallback(e, false));
+
+        // Unified Interaction Logic (Dwell for Camera, Drag for Mouse)
+        function processInput() {
+            if (gameState !== 'PLAYING') return;
+
+            // 1. Identify what entity is under the cursor
+            let currentEntity = null;
+            if (draggedCard) {
+                // If dragging, check zones
+                const cx = draggedCard.x + draggedCard.w/2, cy = draggedCard.y + draggedCard.h/2;
+                zones.forEach(z => { z.isHovered = false; if(z.contains(cx, cy)) { z.isHovered = true; currentEntity = z; }});
+            } else {
+                // If not dragging, check cards
+                for (let i = cards.length - 1; i >= 0; i--) {
+                    if (cards[i].contains(cursor.x, cursor.y)) { currentEntity = cards[i]; break; }
+                }
+            }
+
+            // 2. Process Action based on Input Source
+            if (cursor.source === 'hand') {
+                // CAMERA MODE: Use Dwell (Hover Time)
+                if (currentEntity && currentEntity === hoverTarget) {
+                    dwellFrames++;
+                    if (!draggedCard && dwellFrames >= DWELL_FRAMES_TO_GRAB) {
+                        // Grab action
+                        draggedCard = currentEntity; playSound('grab');
+                        dwellFrames = 0; hoverTarget = null;
+                    } else if (draggedCard && dwellFrames >= DWELL_FRAMES_TO_DROP) {
+                        // Drop action
+                        handleDrop(draggedCard, currentEntity);
+                        draggedCard = null; dwellFrames = 0; hoverTarget = null;
+                    }
+                } else {
+                    hoverTarget = currentEntity;
+                    dwellFrames = 0; // Reset if moved to empty space or different entity
+                }
+                
+                // Keep card attached to cursor
+                if (draggedCard) {
+                    draggedCard.x += (cursor.x - draggedCard.w/2 - draggedCard.x) * 0.4; // Smooth follow
+                    draggedCard.y += (cursor.y - draggedCard.h/2 - draggedCard.y) * 0.4;
+                }
+
+            } else {
+                // MOUSE/TOUCH MODE: Normal Click & Drag
+                hoverTarget = currentEntity;
+                if (cursor.isDown && !draggedCard && currentEntity && currentEntity instanceof Card) {
+                    draggedCard = currentEntity; playSound('grab');
+                } else if (cursor.isDown && draggedCard) {
+                    draggedCard.x = cursor.x - draggedCard.w/2; draggedCard.y = cursor.y - draggedCard.h/2;
+                } else if (!cursor.isDown && draggedCard) {
+                    if (currentEntity && currentEntity instanceof DropZone) handleDrop(draggedCard, currentEntity);
+                    draggedCard = null;
+                }
+            }
+        }
+
+        /* -------------------------------------------------------------------------- */
+        /* SECTION 6: Render Loop                                                     */
+        /* -------------------------------------------------------------------------- */
+
+        function drawCursorVisuals() {
+            if (!cursor.isActive) return;
+            ctx.save();
+            
+            if (cursor.source === 'hand') {
+                // Draw skeleton (Index finger only emphasis)
+                if (cursor.landmarks) {
+                    ctx.strokeStyle = 'rgba(16, 185, 129, 0.4)'; ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    // Just draw connection from wrist(0) -> index base(5) -> pip(6) -> dip(7) -> tip(8)
+                    const path = [0, 5, 6, 7, 8];
+                    ctx.moveTo((1-cursor.landmarks[path[0]].x)*width, cursor.landmarks[path[0]].y*height);
+                    for(let i=1; i<path.length; i++) ctx.lineTo((1-cursor.landmarks[path[i]].x)*width, cursor.landmarks[path[i]].y*height);
+                    ctx.stroke();
+                }
+
+                // Draw Cursor Pointer
+                ctx.shadowBlur = 15; ctx.shadowColor = draggedCard ? '#38bdf8' : '#10b981';
+                ctx.fillStyle = draggedCard ? 'rgba(56, 189, 248, 0.9)' : 'rgba(16, 185, 129, 0.9)';
+                ctx.beginPath(); ctx.arc(cursor.x, cursor.y, 10, 0, Math.PI*2); ctx.fill();
+                
+                // Draw Dwell Progress Ring
+                if (hoverTarget && !draggedCard) {
+                    const progress = Math.min(dwellFrames / DWELL_FRAMES_TO_GRAB, 1);
+                    ctx.strokeStyle = '#10b981'; ctx.lineWidth = 4;
+                    ctx.beginPath(); ctx.arc(cursor.x, cursor.y, 25, -Math.PI/2, (-Math.PI/2) + (Math.PI*2*progress)); ctx.stroke();
+                } else if (hoverTarget && draggedCard) {
+                    const progress = Math.min(dwellFrames / DWELL_FRAMES_TO_DROP, 1);
+                    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 4;
+                    ctx.beginPath(); ctx.arc(cursor.x, cursor.y, 25, -Math.PI/2, (-Math.PI/2) + (Math.PI*2*progress)); ctx.stroke();
+                }
+            } else {
+                // Mouse cursor
+                ctx.shadowBlur = 10; ctx.shadowColor = cursor.isDown ? '#10b981' : '#fff';
+                ctx.fillStyle = cursor.isDown ? 'rgba(16, 185, 129, 0.8)' : 'rgba(255, 255, 255, 0.8)';
+                ctx.beginPath(); ctx.arc(cursor.x, cursor.y, 12, 0, Math.PI*2); ctx.fill();
+            }
+            ctx.restore();
+        }
+
+        function gameLoop(time) {
+            if (time - lastTime >= 1000) { elFps.innerText = `FPS: ${frames}`; frames = 0; lastTime = time; }
+            frames++;
+
+            ctx.clearRect(0, 0, width, height);
+
+            if (gameState === 'PLAYING' || gameState === 'LEVEL_END') {
+                zones.forEach(z => z.draw(ctx));
+                cards.forEach(c => { if(c !== draggedCard) { c.update(); c.draw(ctx); }});
+                if (draggedCard) { draggedCard.update(); draggedCard.draw(ctx); }
+
+                for (let i = particles.length-1; i>=0; i--) { particles[i].update(); particles[i].draw(ctx); if (particles[i].life<=0) particles.splice(i,1); }
+                for (let i = floatingTexts.length-1; i>=0; i--) { floatingTexts[i].update(); floatingTexts[i].draw(ctx); if (floatingTexts[i].life<=0) floatingTexts.splice(i,1); }
+
+                drawCursorVisuals();
+            }
+            requestAnimationFrame(gameLoop);
+        }
+
+        /* -------------------------------------------------------------------------- */
+        /* SECTION 7: Initialization                                                  */
+        /* -------------------------------------------------------------------------- */
+        window.addEventListener('resize', () => {
+            width = canvas.width = window.innerWidth; height = canvas.height = window.innerHeight;
+            if (gameState === 'PLAYING') loadLevelData(currentLevelIdx);
+        });
+
+        window.onload = async () => {
+            try {
+                await navigator.mediaDevices.getUserMedia({ video: true });
+                await camera.start();
+                document.getElementById('loading-msg').style.display = 'none';
+                document.getElementById('btn-start').classList.remove('hidden');
+                requestAnimationFrame(gameLoop);
+            } catch (e) {
+                document.getElementById('loading-msg').innerText = "เล่นโหมดเมาส์/สัมผัส (ไม่สามารถเปิดกล้องได้)";
+                document.getElementById('loading-msg').classList.replace('text-cyan-400', 'text-yellow-400');
+                document.getElementById('btn-start').classList.remove('hidden');
+                requestAnimationFrame(gameLoop);
+            }
+        };
+    </script>
+</body>
+</html>
